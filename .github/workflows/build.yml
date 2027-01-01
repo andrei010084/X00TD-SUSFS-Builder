@@ -27,7 +27,7 @@ jobs:
       - name: Setup Clang Toolchain
         run: |
           mkdir -p clang
-          wget -q https://github.com/ZyCromerZ/Clang/releases/download/19.0.0git-20240812-release/Clang-19.0.0git-20240812.tar.gz -O clang.tar.gz
+          wget -q https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel/clang-r596125.tar.gz -O clang.tar.gz
           tar -xzf clang.tar.gz -C clang
           rm clang.tar.gz
 
