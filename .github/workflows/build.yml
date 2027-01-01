@@ -12,7 +12,6 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/chromium /usr/local/share/powershell
           sudo docker image prune --all --force || true
           sudo apt-get clean
-          df -h
 
       - name: Install Dependencies
         run: |
@@ -37,7 +36,71 @@ jobs:
           git clone --depth=1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs4ksu
           cp ../susfs4ksu/kernel_patches/fs/* fs/
           cp ../susfs4ksu/kernel_patches/include/linux/* include/linux/
-          patch -p1 --fuzz=3 < ../susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch
+          patch -p1 --fuzz=3 < ../susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch || true
+          
+          python3 - << 'EOF'
+          with open("fs/namespace.c", "r") as f:
+              content = f.read()
+
+          target1 = "mnt = alloc_vfsmnt(name);"
+          replacement1 = """#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+          	if (unlikely(susfs_is_current_ksu_domain())) {
+          		mnt = alloc_vfsmnt(name, true, 0);
+          		goto bypass_orig_flow;
+          	}
+          	mnt = alloc_vfsmnt(name, false, 0);
+          bypass_orig_flow:
+          #else
+          	mnt = alloc_vfsmnt(name);
+          #endif"""
+
+          target2 = "mnt = alloc_vfsmnt(old->mnt_devname);"
+          replacement2 = """#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+          	bool is_current_ksu_domain = susfs_is_current_ksu_domain();
+          	bool is_current_zygote_domain = susfs_is_current_zygote_domain();
+
+          	if (unlikely(is_current_ksu_domain)) {
+          		if (!(flag & CL_COPY_MNT_NS)) {
+          			mnt = alloc_vfsmnt(old->mnt_devname, true, 0);
+          			goto bypass_orig_flow;
+          		}
+          		mnt = alloc_vfsmnt(old->mnt_devname, true, old->mnt_id);
+          		if (mnt) {
+          			mnt->mnt.susfs_mnt_id_backup = DEFAULT_SUS_MNT_ID_FOR_KSU_PROC_UNSHARE;
+          		}
+          		goto bypass_orig_flow;
+          	}
+          	if (likely(is_current_zygote_domain) && (old->mnt_id >= DEFAULT_SUS_MNT_ID)) {
+          		mnt = alloc_vfsmnt(old->mnt_devname, true, 0);
+          		goto bypass_orig_flow;
+          	}
+          	if ((flag & CL_COPY_MNT_NS) && (old->mnt_id >= DEFAULT_SUS_MNT_ID)) {
+          		mnt = alloc_vfsmnt(old->mnt_devname, true, 0);
+          		goto bypass_orig_flow;
+          	}
+          	mnt = alloc_vfsmnt(old->mnt_devname, false, 0);
+          bypass_orig_flow:
+          #else
+          	mnt = alloc_vfsmnt(old->mnt_devname);
+          #endif"""
+
+          assert target1 in content, "target1 not found in fs/namespace.c"
+          assert target2 in content, "target2 not found in fs/namespace.c"
+
+          content = content.replace(target1, replacement1, 1)
+          content = content.replace(target2, replacement2, 1)
+
+          with open("fs/namespace.c", "w") as f:
+              f.write(content)
+          print("Successfully patched fs/namespace.c!")
+          EOF
+
+          rm -f fs/namespace.c.rej
+          if find . -name "*.rej" | grep -q .; then
+            echo "Found unexpected .rej files!"
+            find . -name "*.rej"
+            exit 1
+          fi
 
       - name: Collect .rej files on patch failure
         if: failure()
