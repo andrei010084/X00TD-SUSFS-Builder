@@ -39,6 +39,25 @@ jobs:
           cp ../susfs4ksu/kernel_patches/include/linux/* include/linux/
           patch -p1 --fuzz=3 < ../susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch
 
+      - name: Collect .rej files on patch failure
+        if: failure()
+        working-directory: kernel
+        run: |
+          find . -name "*.rej" -o -name "*.orig" > ../rej_list.txt
+          if [ -s ../rej_list.txt ]; then
+            tar -czf ../rej-files.tar.gz -T ../rej_list.txt
+          else
+            echo "No .rej files found" > ../no_rej.txt
+            tar -czf ../rej-files.tar.gz ../no_rej.txt
+          fi
+
+      - name: Upload .rej files Artifact
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: susfs-rej-files
+          path: rej-files.tar.gz
+
       - name: Configure Defconfig
         working-directory: kernel
         run: |
