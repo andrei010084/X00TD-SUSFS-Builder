@@ -39,68 +39,87 @@ jobs:
           patch -p1 --fuzz=3 < ../susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch || true
           
           python3 - << 'EOF'
+          import re
+
           with open("fs/namespace.c", "r") as f:
               content = f.read()
 
-          target1 = "mnt = alloc_vfsmnt(name);"
-          replacement1 = """#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-          	if (unlikely(susfs_is_current_ksu_domain())) {
-          		mnt = alloc_vfsmnt(name, true, 0);
-          		goto bypass_orig_flow;
-          	}
-          	mnt = alloc_vfsmnt(name, false, 0);
+          # 1. Патчим vfs_kern_mount
+          m1 = re.search(r'([ 	]*)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', content)
+          assert m1, "alloc_vfsmnt in vfs_kern_mount not found"
+          indent1, arg1 = m1.group(1), m1.group(2)
+          rep1 = f"""#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+          {indent1}if (unlikely(susfs_is_current_ksu_domain())) {{
+          {indent1}	mnt = alloc_vfsmnt({arg1}, true, 0);
+          {indent1}	goto bypass_orig_flow;
+          {indent1}}}
+          {indent1}mnt = alloc_vfsmnt({arg1}, false, 0);
           bypass_orig_flow:
           #else
-          	mnt = alloc_vfsmnt(name);
+          {indent1}mnt = alloc_vfsmnt({arg1});
           #endif"""
+          content = content[:m1.start()] + rep1 + content[m1.end():]
 
-          target2 = "mnt = alloc_vfsmnt(old->mnt_devname);"
-          replacement2 = """#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-          	bool is_current_ksu_domain = susfs_is_current_ksu_domain();
-          	bool is_current_zygote_domain = susfs_is_current_zygote_domain();
+          # 2. Патчим clone_mnt (следующее вхождение alloc_vfsmnt)
+          m2 = re.search(r'([ 	]*)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', content[m1.start() + len(rep1):])
+          assert m2, "alloc_vfsmnt in clone_mnt not found"
+          offset = m1.start() + len(rep1)
+          indent2, arg2 = m2.group(1), m2.group(2)
+          rep2 = f"""#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+          {indent2}bool is_current_ksu_domain = susfs_is_current_ksu_domain();
+          {indent2}bool is_current_zygote_domain = susfs_is_current_zygote_domain();
 
-          	if (unlikely(is_current_ksu_domain)) {
-          		if (!(flag & CL_COPY_MNT_NS)) {
-          			mnt = alloc_vfsmnt(old->mnt_devname, true, 0);
-          			goto bypass_orig_flow;
-          		}
-          		mnt = alloc_vfsmnt(old->mnt_devname, true, old->mnt_id);
-          		if (mnt) {
-          			mnt->mnt.susfs_mnt_id_backup = DEFAULT_SUS_MNT_ID_FOR_KSU_PROC_UNSHARE;
-          		}
-          		goto bypass_orig_flow;
-          	}
-          	if (likely(is_current_zygote_domain) && (old->mnt_id >= DEFAULT_SUS_MNT_ID)) {
-          		mnt = alloc_vfsmnt(old->mnt_devname, true, 0);
-          		goto bypass_orig_flow;
-          	}
-          	if ((flag & CL_COPY_MNT_NS) && (old->mnt_id >= DEFAULT_SUS_MNT_ID)) {
-          		mnt = alloc_vfsmnt(old->mnt_devname, true, 0);
-          		goto bypass_orig_flow;
-          	}
-          	mnt = alloc_vfsmnt(old->mnt_devname, false, 0);
+          {indent2}if (unlikely(is_current_ksu_domain)) {{
+          {indent2}	if (!(flag & CL_COPY_MNT_NS)) {{
+          {indent2}		mnt = alloc_vfsmnt({arg2}, true, 0);
+          {indent2}		goto bypass_orig_flow;
+          {indent2}	}}
+          {indent2}	mnt = alloc_vfsmnt({arg2}, true, old->mnt_id);
+          {indent2}	if (mnt) {{
+          {indent2}		mnt->mnt.susfs_mnt_id_backup = DEFAULT_SUS_MNT_ID_FOR_KSU_PROC_UNSHARE;
+          {indent2}	}}
+          {indent2}	goto bypass_orig_flow;
+          {indent2}}}
+          {indent2}if (likely(is_current_zygote_domain) && (old->mnt_id >= DEFAULT_SUS_MNT_ID)) {{
+          {indent2}	mnt = alloc_vfsmnt({arg2}, true, 0);
+          {indent2}	goto bypass_orig_flow;
+          {indent2}}}
+          {indent2}if ((flag & CL_COPY_MNT_NS) && (old->mnt_id >= DEFAULT_SUS_MNT_ID)) {{
+          {indent2}	mnt = alloc_vfsmnt({arg2}, true, 0);
+          {indent2}	goto bypass_orig_flow;
+          {indent2}}}
+          {indent2}mnt = alloc_vfsmnt({arg2}, false, 0);
           bypass_orig_flow:
           #else
-          	mnt = alloc_vfsmnt(old->mnt_devname);
+          {indent2}mnt = alloc_vfsmnt({arg2});
           #endif"""
-
-          assert target1 in content, "target1 not found in fs/namespace.c"
-          assert target2 in content, "target2 not found in fs/namespace.c"
-
-          content = content.replace(target1, replacement1, 1)
-          content = content.replace(target2, replacement2, 1)
+          content = content[:offset + m2.start()] + rep2 + content[offset + m2.end():]
 
           with open("fs/namespace.c", "w") as f:
               f.write(content)
-          print("Successfully patched fs/namespace.c!")
+          print(f"Successfully patched fs/namespace.c (arg1={arg1}, arg2={arg2})!")
           EOF
 
           rm -f fs/namespace.c.rej
+          find . -name "*.orig" -delete
           if find . -name "*.rej" | grep -q .; then
             echo "Found unexpected .rej files!"
             find . -name "*.rej"
             exit 1
           fi
+
+      - name: Generate Adapted SUSFS Patch
+        working-directory: kernel
+        run: |
+          git add fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h || true
+          git diff HEAD > ../susfs-los24-X00TD.patch
+          ls -lh ../susfs-los24-X00TD.patch
+
+      - name: Upload Adapted Patch Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: susfs-los24-X00TD-patch
+          path: susfs-los24-X00TD.patch
 
       - name: Collect .rej files on patch failure
         if: failure()
