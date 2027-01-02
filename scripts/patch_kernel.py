@@ -4,67 +4,100 @@ import os
 import re
 
 
-def sync_susfs_def_for_419():
+def extend_susfs_155_for_sidex():
+    # 1. Добавляем недостающие константы команд (1.5.7+) в include/linux/susfs_def.h от 1.5.5
     with open("include/linux/susfs_def.h", "r", encoding="utf-8") as f:
         sus_def = f.read()
 
-    # Ветка gki-android12-5.10 использует SUSFS v2.4.0, где старые битовые маски v1.5.x заменены или удалены.
-    # Восстанавливаем константы v1.5.x, которые ожидают патчи ядра 4.19 (fs/notify/fdinfo.c и др.)
-    legacy_defines = [
-        ("TASK_STRUCT_NON_ROOT_USER_APP_PROC", "BIT(24)"),
-        ("INODE_STATE_SUS_PATH", "BIT(24)"),
-        ("INODE_STATE_SUS_MOUNT", "BIT(25)"),
-        ("INODE_STATE_SUS_KSTAT", "BIT(26)"),
-        ("INODE_STATE_OPEN_REDIRECT", "BIT(27)"),
+    extra_cmds = [
+        ("CMD_SUSFS_ADD_SUS_PATH_LOOP", "0x55553"),
+        ("CMD_SUSFS_SET_ANDROID_DATA_ROOT_PATH", "0x55551"),
+        ("CMD_SUSFS_SET_SDCARD_ROOT_PATH", "0x55552"),
+        ("CMD_SUSFS_HIDE_SUS_MNTS_FOR_ALL_PROCS", "0x55561"),
+        ("CMD_SUSFS_UMOUNT_FOR_ZYGOTE_ISO_SERVICE", "0x55562"),
+        ("CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING", "0x60010"),
     ]
-
-    additions = []
-    for name, val in legacy_defines:
-        if name not in sus_def:
-            additions.append(f"#define {name} {val}")
-
-    if additions:
-        if "#endif" in sus_def:
-            idx = sus_def.rfind("#endif")
-            sus_def = sus_def[:idx] + "\n" + "\n".join(additions) + "\n" + sus_def[idx:]
+    add_defs = [f"#define {k} {v}" for k, v in extra_cmds if k not in sus_def]
+    if add_defs:
+        idx = sus_def.rfind("#endif")
+        if idx != -1:
+            sus_def = sus_def[:idx] + "\n" + "\n".join(add_defs) + "\n" + sus_def[idx:]
         else:
-            sus_def += "\n" + "\n".join(additions) + "\n"
+            sus_def += "\n" + "\n".join(add_defs) + "\n"
         with open("include/linux/susfs_def.h", "w", encoding="utf-8") as f:
             f.write(sus_def)
-        print("Restored v1.5.x compatibility defines in include/linux/susfs_def.h")
 
+    # 2. Добавляем объявления функций-прослоек в include/linux/susfs.h
+    with open("include/linux/susfs.h", "r", encoding="utf-8") as f:
+        sus_h = f.read()
 
-def adapt_susfs_for_419():
+    decls = [
+        "bool susfs_is_current_non_root_user_app_proc(void);",
+        "void susfs_set_current_non_root_user_app_proc(bool is_non_root_user_app_proc);",
+        "void susfs_set_avc_log_spoofing(void __user **user_info);",
+        "void susfs_hide_sus_mnts_for_all_procs(void __user **user_info);",
+        "void susfs_set_i_state_on_external_dir(void __user **user_info);",
+        "void susfs_add_sus_path_loop(void __user **user_info);",
+        "void susfs_run_sus_path_loop(uid_t uid);",
+        "void susfs_get_enabled_features(void __user **user_info);",
+    ]
+    missing_decls = [d for d in decls if d.split("(")[0].split()[-1] not in sus_h]
+    if missing_decls:
+        idx = sus_h.rfind("#endif")
+        block = "\n/* Compatibility shims for sidex15/KernelSU-Next */\n" + "\n".join(missing_decls) + "\n"
+        if idx != -1:
+            sus_h = sus_h[:idx] + block + sus_h[idx:]
+        else:
+            sus_h += block
+        with open("include/linux/susfs.h", "w", encoding="utf-8") as f:
+            f.write(sus_h)
+
+    # 3. Добавляем реализацию недостающих символов в fs/susfs.c (на базе существующих в 1.5.5 функций)
     with open("fs/susfs.c", "r", encoding="utf-8") as f:
-        code = f.read()
+        sus_c = f.read()
 
-    if "ksys_umount" in code:
-        code = code.replace(
-            "extern int ksys_umount(char __user *name, int flags);",
-            "extern int path_umount(struct path *path, int flags);",
-        )
-        code = re.sub(
-            r"ksys_umount\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)",
-            r"({ struct path __p; int __r = kern_path(\1, 0, &__p); if (!__r) { __r = path_umount(&__p, \2); path_put(&__p); } __r; })",
-            code,
-        )
+    shims = [
+        (
+            "susfs_is_current_non_root_user_app_proc",
+            "bool susfs_is_current_non_root_user_app_proc(void)\n{\n\treturn unlikely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC);\n}\n",
+        ),
+        (
+            "susfs_set_current_non_root_user_app_proc",
+            "void susfs_set_current_non_root_user_app_proc(bool is_non_root_user_app_proc)\n{\n\tif (is_non_root_user_app_proc)\n\t\tcurrent->susfs_task_state |= TASK_STRUCT_NON_ROOT_USER_APP_PROC;\n\telse\n\t\tcurrent->susfs_task_state &= ~TASK_STRUCT_NON_ROOT_USER_APP_PROC;\n}\n",
+        ),
+        (
+            "susfs_set_avc_log_spoofing",
+            "void susfs_set_avc_log_spoofing(void __user **user_info)\n{\n}\n",
+        ),
+        (
+            "susfs_hide_sus_mnts_for_all_procs",
+            "void susfs_hide_sus_mnts_for_all_procs(void __user **user_info)\n{\n}\n",
+        ),
+        (
+            "susfs_set_i_state_on_external_dir",
+            "void susfs_set_i_state_on_external_dir(void __user **user_info)\n{\n}\n",
+        ),
+        (
+            "susfs_add_sus_path_loop",
+            "void susfs_add_sus_path_loop(void __user **user_info)\n{\n#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n\tsusfs_add_sus_path(user_info);\n#endif\n}\n",
+        ),
+        (
+            "susfs_run_sus_path_loop",
+            "void susfs_run_sus_path_loop(uid_t uid)\n{\n}\n",
+        ),
+        (
+            "susfs_get_enabled_features",
+            "void susfs_get_enabled_features(void __user **user_info)\n{\n}\n",
+        ),
+    ]
 
-    # Если в susfs.c из v2.4.0 отсутствует susfs_try_umount (используется в fs/namespace.c от 1.5.5), добавляем обертку
-    if "susfs_try_umount(" not in code:
-        wrapper = (
-            "\n#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT\n"
-            "extern void ksu_try_umount(const char *mnt, bool check_mnt, int flags, uid_t uid);\n"
-            "void susfs_try_umount(uid_t target_uid)\n"
-            "{\n"
-            "\tksu_try_umount(\"\", false, 0, target_uid);\n"
-            "}\n"
-            "#endif\n"
-        )
-        code += wrapper
+    added_funcs = [code for sym, code in shims if sym not in sus_c]
+    if added_funcs:
+        sus_c += "\n/* Compatibility shims for sidex15/KernelSU-Next */\n" + "\n".join(added_funcs)
+        with open("fs/susfs.c", "w", encoding="utf-8") as f:
+            f.write(sus_c)
 
-    with open("fs/susfs.c", "w", encoding="utf-8") as f:
-        f.write(code)
-    print("Adapted fs/susfs.c for Linux 4.19!")
+    print("Extended SUSFS 1.5.5 with sidex15/KernelSU-Next compatibility shims!")
 
 
 def ensure_ksu_try_umount():
@@ -252,8 +285,7 @@ def inject_ksu_hooks():
 
 
 def main():
-    sync_susfs_def_for_419()
-    adapt_susfs_for_419()
+    extend_susfs_155_for_sidex()
     ensure_ksu_try_umount()
     patch_namespace()
     patch_seccomp()

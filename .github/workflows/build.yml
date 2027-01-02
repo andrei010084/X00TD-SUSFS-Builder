@@ -36,7 +36,7 @@ jobs:
       - name: Integrate KernelSU-Next & SUSFS
         working-directory: kernel
         run: |
-          # Используем форк KernelSU-Next с нативной поддержкой SUSFS
+          # Используем форк KernelSU-Next с нативной поддержкой SUSFS 1.5.x
           git clone --depth=1 -b next-susfs https://github.com/sidex15/KernelSU-Next.git KernelSU-Next || \
           git clone --depth=1 https://github.com/sidex15/KernelSU-Next.git KernelSU-Next
 
@@ -44,19 +44,11 @@ jobs:
           grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q "kernelsu/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          # Скачиваем базовые патчи SUSFS для ядра 4.19
+          # Берем чистую ветку kernel-4.19 (v1.5.5) без смешивания с v2.4.0
           git clone --depth=1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs4ksu
           cp ../susfs4ksu/kernel_patches/fs/* fs/
           cp ../susfs4ksu/kernel_patches/include/linux/* include/linux/
           patch -p1 --fuzz=3 < ../susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch || true
-
-          # Обновляем ядро SUSFS (susfs.c / susfs.h / susfs_def.h) до актуальной версии из ветки gki-android12-5.10 для совместимости с sidex15/KernelSU-Next
-          git clone --depth=1 -b gki-android12-5.10 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs4ksu_latest || true
-          if [ -f ../susfs4ksu_latest/kernel_patches/fs/susfs.c ]; then
-            cp ../susfs4ksu_latest/kernel_patches/fs/susfs.c fs/susfs.c
-            cp ../susfs4ksu_latest/kernel_patches/include/linux/susfs.h include/linux/susfs.h
-            cp ../susfs4ksu_latest/kernel_patches/include/linux/susfs_def.h include/linux/susfs_def.h
-          fi
 
           rm -f fs/namespace.c.rej
           find . -name "*.orig" -delete
@@ -66,7 +58,7 @@ jobs:
             exit 1
           fi
 
-          # Запускаем вынесенный Python-скрипт адаптации и внедрения хуков
+          # Запускаем Python-скрипт адаптации 1.5.5 <-> sidex15/KernelSU-Next и внедрения хуков
           python3 "$GITHUB_WORKSPACE/scripts/patch_kernel.py"
 
           find . -name "*.rej" -delete
