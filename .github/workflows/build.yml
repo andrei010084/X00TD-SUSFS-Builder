@@ -33,7 +33,6 @@ jobs:
         working-directory: kernel
         run: |
           # Используем форк KernelSU-Next с нативной поддержкой SUSFS для Non-GKI 4.19
-          git clone --depth=1 -b dev-susfs https://github.com/sidex15/KernelSU-Next.git KernelSU-Next || \
           git clone --depth=1 -b next-susfs https://github.com/sidex15/KernelSU-Next.git KernelSU-Next || \
           git clone --depth=1 https://github.com/sidex15/KernelSU-Next.git KernelSU-Next
 
@@ -121,6 +120,8 @@ jobs:
 
           # Внедряем ручные хуки KernelSU-Next в дерево ядра
           python3 - << 'EOF'
+          import os
+
           def insert_hook(filepath, search_pattern, hook_code, header_code):
               with open(filepath, "r") as f:
                   text = f.read()
@@ -134,7 +135,9 @@ jobs:
                   f.write(text)
               print(f"Injected KSU hook into {filepath}")
 
-          if "ksu_handle_sys_reboot" in open("KernelSU-Next/kernel/Kbuild").read() or "ksu_handle_sys_reboot" in open("KernelSU-Next/kernel/supercall/supercall.c").read() if os.path.exists("KernelSU-Next/kernel/supercall/supercall.c") else False:
+          kbuild_txt = open("KernelSU-Next/kernel/Kbuild").read()
+          sc_txt = open("KernelSU-Next/kernel/supercall/supercall.c").read() if os.path.exists("KernelSU-Next/kernel/supercall/supercall.c") else ""
+          if "ksu_handle_sys_reboot" in kbuild_txt or "ksu_handle_sys_reboot" in sc_txt:
               insert_hook(
                   "kernel/reboot.c",
                   "if ((cmd == LINUX_REBOOT_CMD_POWER_OFF) && !pm_power_off)",
