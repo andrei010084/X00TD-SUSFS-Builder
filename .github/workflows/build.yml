@@ -109,7 +109,7 @@ jobs:
             exit 1
           fi
 
-          # Внедряем все ручные хуки KernelSU-Next v3.4.0-legacy в дерево ядра
+          # Внедряем ручные хуки KernelSU-Next v3.4.0-legacy в дерево ядра (без devpts, т.к. в v3.4.0 он перенесен в LSM)
           python3 - << 'EOF'
           def insert_hook(filepath, search_pattern, hook_code, header_code):
               with open(filepath, "r") as f:
@@ -171,28 +171,6 @@ jobs:
               "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_input_hook))\n\t\tksu_handle_input_handle_event(&type, &code, &value);\n#endif",
               "#ifdef CONFIG_KSU\nextern bool ksu_input_hook __read_mostly;\nextern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n#endif"
           )
-
-          # 7. drivers/tty/pty.c (используем корректный указатель filp в pts_unix98_lookup!)
-          with open("drivers/tty/pty.c", "r") as f:
-              pty_text = f.read()
-          if "pts_unix98_lookup" in pty_text:
-              insert_hook(
-                  "drivers/tty/pty.c",
-                  "mutex_lock(&devpts_mutex);",
-                  "#ifdef CONFIG_KSU\n\tksu_handle_devpts((struct inode *)filp->f_path.dentry->d_inode);\n#endif",
-                  "#ifdef CONFIG_KSU\nextern int ksu_handle_devpts(struct inode *inode);\n#endif"
-              )
-
-          # 8. security/selinux/hooks.c
-          with open("security/selinux/hooks.c", "r") as f:
-              sel_text = f.read()
-          if "selinux_task_fix_setuid" in sel_text:
-              insert_hook(
-                  "security/selinux/hooks.c",
-                  "old_tsec = cred_security(old);",
-                  "#ifdef CONFIG_KSU\n\tksu_handle_setresuid(old->uid.val, new->uid.val, old->euid.val, new->euid.val);\n#endif",
-                  "#ifdef CONFIG_KSU\nextern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid, uid_t fsuid);\n#endif"
-              )
           EOF
 
           find . -name "*.rej" -delete
