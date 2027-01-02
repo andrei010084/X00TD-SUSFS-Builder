@@ -109,7 +109,55 @@ jobs:
             exit 1
           fi
 
-          # Внедряем ручные хуки KernelSU-Next v3.4.0-legacy в дерево ядра (без devpts, т.к. в v3.4.0 он перенесен в LSM)
+          # Подключаем SUSFS в Kconfig KernelSU-Next
+          if ! grep -q "KSU_SUSFS" drivers/kernelsu/Kconfig; then
+            cat << 'EOF' >> drivers/kernelsu/Kconfig
+
+          menu "KernelSU - SUSFS"
+          config KSU_SUSFS
+              bool "KernelSU addon - SUSFS"
+              depends on KSU
+              default y
+
+          config KSU_SUSFS_SUS_PATH
+              bool "Enable to hide suspicious path"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_SUS_MOUNT
+              bool "Enable to hide suspicious mounts"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_SUS_KSTAT
+              bool "Enable to spoof suspicious kstat"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_SPOOF_UNAME
+              bool "Enable to spoof uname"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_ENABLE_LOG
+              bool "Enable logging susfs activity to kernel"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+              bool "Enable to automatically hide ksu and susfs symbols from /proc/kallsyms"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+              bool "Enable to spoof /proc/bootconfig or /proc/cmdline"
+              depends on KSU_SUSFS
+              default y
+          endmenu
+          EOF
+          fi
+
+          # Внедряем ручные хуки KernelSU-Next v3.4.0-legacy в дерево ядра
           python3 - << 'EOF'
           def insert_hook(filepath, search_pattern, hook_code, header_code):
               with open(filepath, "r") as f:
@@ -124,7 +172,6 @@ jobs:
                   f.write(text)
               print(f"Injected KSU hook into {filepath}")
 
-          # 1. kernel/reboot.c
           insert_hook(
               "kernel/reboot.c",
               "if ((cmd == LINUX_REBOOT_CMD_POWER_OFF) && !pm_power_off)",
@@ -132,7 +179,6 @@ jobs:
               "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif"
           )
 
-          # 2. fs/exec.c
           insert_hook(
               "fs/exec.c",
               "return do_execveat_common(fd, filename, argv, envp, flags);",
@@ -140,7 +186,6 @@ jobs:
               "#ifdef CONFIG_KSU\nextern bool ksu_execveat_hook __read_mostly;\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\nextern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif"
           )
 
-          # 3. fs/open.c
           insert_hook(
               "fs/open.c",
               "if (mode & ~S_IRWXO)",
@@ -148,7 +193,6 @@ jobs:
               "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif"
           )
 
-          # 4. fs/read_write.c
           insert_hook(
               "fs/read_write.c",
               "if (!(file->f_mode & FMODE_READ))",
@@ -156,7 +200,6 @@ jobs:
               "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif"
           )
 
-          # 5. fs/stat.c
           insert_hook(
               "fs/stat.c",
               "if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
@@ -164,7 +207,6 @@ jobs:
               "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif"
           )
 
-          # 6. drivers/input/input.c
           insert_hook(
               "drivers/input/input.c",
               "if (is_event_supported(type, dev->evbit, EV_MAX)) {",
@@ -211,6 +253,7 @@ jobs:
       - name: Configure Defconfig
         working-directory: kernel
         run: |
+          printf "\n" >> arch/arm64/configs/vendor/X00TD.config
           cat << 'EOF' >> arch/arm64/configs/vendor/X00TD.config
           CONFIG_KSU=y
           CONFIG_KSU_MANUAL_HOOK=y
@@ -236,6 +279,10 @@ jobs:
           export SUBARCH=arm64
           
           make O=out ARCH=arm64 vendor/X00TD_defconfig
+          echo "=== Verifying SUSFS in .config ==="
+          grep -E "CONFIG_KSU(_SUSFS)?" out/.config
+          grep -q "CONFIG_KSU_SUSFS=y" out/.config || { echo "ERROR: CONFIG_KSU_SUSFS is NOT enabled in .config!"; exit 1; }
+
           make -j$(nproc --all) O=out \
             ARCH=arm64 \
             CC=clang \
