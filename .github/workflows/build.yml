@@ -44,8 +44,7 @@ jobs:
           with open("fs/namespace.c", "r") as f:
               content = f.read()
 
-          # 1. Патчим vfs_kern_mount
-          m1 = re.search(r'([ 	]*)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', content)
+          m1 = re.search(r'([ \t]*)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', content)
           assert m1, "alloc_vfsmnt in vfs_kern_mount not found"
           indent1, arg1 = m1.group(1), m1.group(2)
           rep1 = f"""#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
@@ -60,9 +59,8 @@ jobs:
           #endif"""
           content = content[:m1.start()] + rep1 + content[m1.end():]
 
-          # 2. Патчим clone_mnt (следующее вхождение alloc_vfsmnt)
           offset = m1.start() + len(rep1)
-          m2 = re.search(r'([ 	]*)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', content[offset:])
+          m2 = re.search(r'([ \t]*)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', content[offset:])
           assert m2, "alloc_vfsmnt in clone_mnt not found"
           indent2, arg2 = m2.group(1), m2.group(2)
           rep2 = f"""#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
