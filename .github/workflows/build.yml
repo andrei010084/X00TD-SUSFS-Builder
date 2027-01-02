@@ -61,9 +61,9 @@ jobs:
           content = content[:m1.start()] + rep1 + content[m1.end():]
 
           # 2. Патчим clone_mnt (следующее вхождение alloc_vfsmnt)
-          m2 = re.search(r'([ 	]*)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', content[m1.start() + len(rep1):])
-          assert m2, "alloc_vfsmnt in clone_mnt not found"
           offset = m1.start() + len(rep1)
+          m2 = re.search(r'([ 	]*)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', content[offset:])
+          assert m2, "alloc_vfsmnt in clone_mnt not found"
           indent2, arg2 = m2.group(1), m2.group(2)
           rep2 = f"""#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
           {indent2}bool is_current_ksu_domain = susfs_is_current_ksu_domain();
