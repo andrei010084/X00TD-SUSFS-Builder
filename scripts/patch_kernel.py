@@ -5,7 +5,6 @@ import re
 
 
 def extend_susfs_155_for_sidex():
-    # 1. Добавляем недостающие константы команд (1.5.7+) в include/linux/susfs_def.h от 1.5.5
     with open("include/linux/susfs_def.h", "r", encoding="utf-8") as f:
         sus_def = f.read()
 
@@ -27,24 +26,23 @@ def extend_susfs_155_for_sidex():
         with open("include/linux/susfs_def.h", "w", encoding="utf-8") as f:
             f.write(sus_def)
 
-    # 2. Добавляем объявления функций-прослоек в include/linux/susfs.h
     with open("include/linux/susfs.h", "r", encoding="utf-8") as f:
         sus_h = f.read()
 
     decls = [
-        "bool susfs_is_current_non_root_user_app_proc(void);",
-        "void susfs_set_current_non_root_user_app_proc(bool is_non_root_user_app_proc);",
-        "void susfs_set_avc_log_spoofing(void __user **user_info);",
-        "void susfs_hide_sus_mnts_for_all_procs(void __user **user_info);",
-        "void susfs_set_i_state_on_external_dir(void __user **user_info);",
-        "void susfs_add_sus_path_loop(void __user **user_info);",
-        "void susfs_run_sus_path_loop(uid_t uid);",
-        "void susfs_get_enabled_features(void __user **user_info);",
+        ("susfs_is_current_non_root_user_app_proc", "bool susfs_is_current_non_root_user_app_proc(void);"),
+        ("susfs_set_current_non_root_user_app_proc", "void susfs_set_current_non_root_user_app_proc(void);"),
+        ("susfs_set_avc_log_spoofing", "void susfs_set_avc_log_spoofing(bool enabled);"),
+        ("susfs_hide_sus_mnts_for_all_procs", "extern bool susfs_hide_sus_mnts_for_all_procs;"),
+        ("susfs_set_i_state_on_external_dir", "int susfs_set_i_state_on_external_dir(char __user *user_info, int cmd);"),
+        ("susfs_add_sus_path_loop", "int susfs_add_sus_path_loop(struct st_susfs_sus_path __user *user_info);"),
+        ("susfs_run_sus_path_loop", "void susfs_run_sus_path_loop(uid_t uid);"),
+        ("susfs_get_enabled_features", "int susfs_get_enabled_features(char __user *buffer, size_t bufsize);"),
     ]
-    missing_decls = [d for d in decls if d.split("(")[0].split()[-1] not in sus_h]
+    missing_decls = [decl for sym, decl in decls if sym not in sus_h]
     if missing_decls:
         idx = sus_h.rfind("#endif")
-        block = "\n/* Compatibility shims for sidex15/KernelSU-Next */\n" + "\n".join(missing_decls) + "\n"
+        block = "\n/* Compatibility shims for sidex15/KernelSU-Next (exact 1.5.7+ signatures) */\n" + "\n".join(missing_decls) + "\n"
         if idx != -1:
             sus_h = sus_h[:idx] + block + sus_h[idx:]
         else:
@@ -52,34 +50,33 @@ def extend_susfs_155_for_sidex():
         with open("include/linux/susfs.h", "w", encoding="utf-8") as f:
             f.write(sus_h)
 
-    # 3. Добавляем реализацию недостающих символов в fs/susfs.c (на базе существующих в 1.5.5 функций)
     with open("fs/susfs.c", "r", encoding="utf-8") as f:
         sus_c = f.read()
 
     shims = [
+        (
+            "susfs_hide_sus_mnts_for_all_procs",
+            "bool susfs_hide_sus_mnts_for_all_procs = false;\n",
+        ),
         (
             "susfs_is_current_non_root_user_app_proc",
             "bool susfs_is_current_non_root_user_app_proc(void)\n{\n\treturn unlikely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC);\n}\n",
         ),
         (
             "susfs_set_current_non_root_user_app_proc",
-            "void susfs_set_current_non_root_user_app_proc(bool is_non_root_user_app_proc)\n{\n\tif (is_non_root_user_app_proc)\n\t\tcurrent->susfs_task_state |= TASK_STRUCT_NON_ROOT_USER_APP_PROC;\n\telse\n\t\tcurrent->susfs_task_state &= ~TASK_STRUCT_NON_ROOT_USER_APP_PROC;\n}\n",
+            "void susfs_set_current_non_root_user_app_proc(void)\n{\n\tcurrent->susfs_task_state |= TASK_STRUCT_NON_ROOT_USER_APP_PROC;\n}\n",
         ),
         (
             "susfs_set_avc_log_spoofing",
-            "void susfs_set_avc_log_spoofing(void __user **user_info)\n{\n}\n",
-        ),
-        (
-            "susfs_hide_sus_mnts_for_all_procs",
-            "void susfs_hide_sus_mnts_for_all_procs(void __user **user_info)\n{\n}\n",
+            "void susfs_set_avc_log_spoofing(bool enabled)\n{\n}\n",
         ),
         (
             "susfs_set_i_state_on_external_dir",
-            "void susfs_set_i_state_on_external_dir(void __user **user_info)\n{\n}\n",
+            "int susfs_set_i_state_on_external_dir(char __user *user_info, int cmd)\n{\n\treturn 0;\n}\n",
         ),
         (
             "susfs_add_sus_path_loop",
-            "void susfs_add_sus_path_loop(void __user **user_info)\n{\n#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n\tsusfs_add_sus_path(user_info);\n#endif\n}\n",
+            "int susfs_add_sus_path_loop(struct st_susfs_sus_path __user *user_info)\n{\n#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n\treturn susfs_add_sus_path(user_info);\n#else\n\treturn 0;\n#endif\n}\n",
         ),
         (
             "susfs_run_sus_path_loop",
@@ -87,7 +84,7 @@ def extend_susfs_155_for_sidex():
         ),
         (
             "susfs_get_enabled_features",
-            "void susfs_get_enabled_features(void __user **user_info)\n{\n}\n",
+            "int susfs_get_enabled_features(char __user *buffer, size_t bufsize)\n{\n\treturn 0;\n}\n",
         ),
     ]
 
@@ -97,7 +94,7 @@ def extend_susfs_155_for_sidex():
         with open("fs/susfs.c", "w", encoding="utf-8") as f:
             f.write(sus_c)
 
-    print("Extended SUSFS 1.5.5 with sidex15/KernelSU-Next compatibility shims!")
+    print("Extended SUSFS 1.5.5 with exact sidex15/KernelSU-Next signatures!")
 
 
 def ensure_ksu_try_umount():
