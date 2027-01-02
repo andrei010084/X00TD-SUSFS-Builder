@@ -109,11 +109,7 @@ jobs:
             exit 1
           fi
 
-          # Проверяем, какие хуки реально ожидает Kbuild у KernelSU-Next
-          echo "=== KernelSU-Next Kbuild hook checks ==="
-          sed -n '180,250p' drivers/kernelsu/Kbuild
-
-          # Внедряем ручные хуки KernelSU-Next (v3.4.0-legacy) в дерево ядра
+          # Внедряем все ручные хуки KernelSU-Next v3.4.0-legacy (включая kernel/reboot.c)
           python3 - << 'EOF'
           def insert_hook(filepath, search_pattern, hook_code, header_code):
               with open(filepath, "r") as f:
@@ -128,7 +124,15 @@ jobs:
                   f.write(text)
               print(f"Injected KSU hook into {filepath}")
 
-          # 1. fs/exec.c
+          # 1. kernel/reboot.c (ключевой хук, который проверяет Kbuild в v3.4.0-legacy!)
+          insert_hook(
+              "kernel/reboot.c",
+              "if ((cmd == LINUX_REBOOT_CMD_POWER_OFF) && !pm_power_off)",
+              "#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif"
+          )
+
+          # 2. fs/exec.c
           insert_hook(
               "fs/exec.c",
               "return do_execveat_common(fd, filename, argv, envp, flags);",
@@ -136,7 +140,7 @@ jobs:
               "#ifdef CONFIG_KSU\nextern bool ksu_execveat_hook __read_mostly;\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\nextern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif"
           )
 
-          # 2. fs/open.c
+          # 3. fs/open.c
           insert_hook(
               "fs/open.c",
               "if (mode & ~S_IRWXO)",
@@ -144,7 +148,7 @@ jobs:
               "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif"
           )
 
-          # 3. fs/read_write.c
+          # 4. fs/read_write.c
           insert_hook(
               "fs/read_write.c",
               "if (!(file->f_mode & FMODE_READ))",
@@ -152,7 +156,7 @@ jobs:
               "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif"
           )
 
-          # 4. fs/stat.c
+          # 5. fs/stat.c
           insert_hook(
               "fs/stat.c",
               "if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
@@ -160,7 +164,7 @@ jobs:
               "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif"
           )
 
-          # 5. drivers/input/input.c
+          # 6. drivers/input/input.c
           insert_hook(
               "drivers/input/input.c",
               "if (is_event_supported(type, dev->evbit, EV_MAX)) {",
@@ -168,7 +172,7 @@ jobs:
               "#ifdef CONFIG_KSU\nextern bool ksu_input_hook __read_mostly;\nextern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n#endif"
           )
 
-          # 6. drivers/tty/pty.c (требуется в новых версиях KernelSU-Next legacy для devpts)
+          # 7. drivers/tty/pty.c
           with open("drivers/tty/pty.c", "r") as f:
               pty_text = f.read()
           if "pts_unix98_lookup" in pty_text:
@@ -179,7 +183,7 @@ jobs:
                   "#ifdef CONFIG_KSU\nextern int ksu_handle_devpts(struct inode *inode);\n#endif"
               )
 
-          # 7. security/selinux/hooks.c (хук setresuid, если требуется в v3.4.0-legacy)
+          # 8. security/selinux/hooks.c
           with open("security/selinux/hooks.c", "r") as f:
               sel_text = f.read()
           if "selinux_task_fix_setuid" in sel_text:
@@ -190,11 +194,6 @@ jobs:
                   "#ifdef CONFIG_KSU\nextern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid, uid_t fsuid);\n#endif"
               )
           EOF
-
-          # Добавляем cflags-y += -DKSU_MANUAL_HOOK если Kbuild проверяет флаг
-          if grep -q "KSU_MANUAL_HOOK" drivers/kernelsu/Kbuild; then
-            echo "ccflags-y += -DKSU_MANUAL_HOOK" >> drivers/kernelsu/Kbuild
-          fi
 
           find . -name "*.rej" -delete
           find . -name "*.orig" -delete
