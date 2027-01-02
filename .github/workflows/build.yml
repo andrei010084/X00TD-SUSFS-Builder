@@ -135,7 +135,8 @@ jobs:
                   f.write(text)
               print(f"Injected KSU hook into {filepath}")
 
-          kbuild_txt = open("KernelSU-Next/kernel/Kbuild").read()
+          kbuild_path = "KernelSU-Next/kernel/Kbuild" if os.path.exists("KernelSU-Next/kernel/Kbuild") else "KernelSU-Next/kernel/Makefile"
+          kbuild_txt = open(kbuild_path).read() if os.path.exists(kbuild_path) else ""
           sc_txt = open("KernelSU-Next/kernel/supercall/supercall.c").read() if os.path.exists("KernelSU-Next/kernel/supercall/supercall.c") else ""
           if "ksu_handle_sys_reboot" in kbuild_txt or "ksu_handle_sys_reboot" in sc_txt:
               insert_hook(
