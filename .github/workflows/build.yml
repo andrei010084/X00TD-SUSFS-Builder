@@ -109,19 +109,15 @@ jobs:
             exit 1
           fi
 
-          if [ -f "KernelSU-Next/kernel/patches/10_enable_susfs_for_ksu.patch" ]; then
-            patch -p1 --fuzz=3 -d KernelSU-Next < KernelSU-Next/kernel/patches/10_enable_susfs_for_ksu.patch || true
-          elif [ -f "../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" ]; then
-            patch -p1 --fuzz=3 -d KernelSU-Next < ../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch || true
-          fi
+          # Проверяем, какие хуки реально ожидает Kbuild у KernelSU-Next
+          echo "=== KernelSU-Next Kbuild hook checks ==="
+          sed -n '180,250p' drivers/kernelsu/Kbuild
 
+          # Внедряем ручные хуки KernelSU-Next (v3.4.0-legacy) в дерево ядра
           python3 - << 'EOF'
           def insert_hook(filepath, search_pattern, hook_code, header_code):
               with open(filepath, "r") as f:
                   text = f.read()
-              if "ksu_handle_" in text:
-                  print(f"{filepath} already has ksu hooks")
-                  return
               inc_pos = text.rfind("#include")
               if inc_pos != -1:
                   line_end = text.find("\n", inc_pos)
@@ -132,6 +128,7 @@ jobs:
                   f.write(text)
               print(f"Injected KSU hook into {filepath}")
 
+          # 1. fs/exec.c
           insert_hook(
               "fs/exec.c",
               "return do_execveat_common(fd, filename, argv, envp, flags);",
@@ -139,6 +136,7 @@ jobs:
               "#ifdef CONFIG_KSU\nextern bool ksu_execveat_hook __read_mostly;\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\nextern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif"
           )
 
+          # 2. fs/open.c
           insert_hook(
               "fs/open.c",
               "if (mode & ~S_IRWXO)",
@@ -146,6 +144,7 @@ jobs:
               "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif"
           )
 
+          # 3. fs/read_write.c
           insert_hook(
               "fs/read_write.c",
               "if (!(file->f_mode & FMODE_READ))",
@@ -153,6 +152,7 @@ jobs:
               "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif"
           )
 
+          # 4. fs/stat.c
           insert_hook(
               "fs/stat.c",
               "if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
@@ -160,13 +160,41 @@ jobs:
               "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif"
           )
 
+          # 5. drivers/input/input.c
           insert_hook(
               "drivers/input/input.c",
               "if (is_event_supported(type, dev->evbit, EV_MAX)) {",
               "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_input_hook))\n\t\tksu_handle_input_handle_event(&type, &code, &value);\n#endif",
               "#ifdef CONFIG_KSU\nextern bool ksu_input_hook __read_mostly;\nextern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n#endif"
           )
+
+          # 6. drivers/tty/pty.c (требуется в новых версиях KernelSU-Next legacy для devpts)
+          with open("drivers/tty/pty.c", "r") as f:
+              pty_text = f.read()
+          if "pts_unix98_lookup" in pty_text:
+              insert_hook(
+                  "drivers/tty/pty.c",
+                  "mutex_lock(&devpts_mutex);",
+                  "#ifdef CONFIG_KSU\n\tksu_handle_devpts((struct inode *)file->f_path.dentry->d_inode);\n#endif",
+                  "#ifdef CONFIG_KSU\nextern int ksu_handle_devpts(struct inode *inode);\n#endif"
+              )
+
+          # 7. security/selinux/hooks.c (хук setresuid, если требуется в v3.4.0-legacy)
+          with open("security/selinux/hooks.c", "r") as f:
+              sel_text = f.read()
+          if "selinux_task_fix_setuid" in sel_text:
+              insert_hook(
+                  "security/selinux/hooks.c",
+                  "old_tsec = cred_security(old);",
+                  "#ifdef CONFIG_KSU\n\tksu_handle_setresuid(old->uid.val, new->uid.val, old->euid.val, new->euid.val);\n#endif",
+                  "#ifdef CONFIG_KSU\nextern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid, uid_t fsuid);\n#endif"
+              )
           EOF
+
+          # Добавляем cflags-y += -DKSU_MANUAL_HOOK если Kbuild проверяет флаг
+          if grep -q "KSU_MANUAL_HOOK" drivers/kernelsu/Kbuild; then
+            echo "ccflags-y += -DKSU_MANUAL_HOOK" >> drivers/kernelsu/Kbuild
+          fi
 
           find . -name "*.rej" -delete
           find . -name "*.orig" -delete
@@ -208,6 +236,7 @@ jobs:
         run: |
           cat << 'EOF' >> arch/arm64/configs/vendor/X00TD.config
           CONFIG_KSU=y
+          CONFIG_KSU_MANUAL_HOOK=y
           CONFIG_KSU_SUSFS=y
           CONFIG_KSU_SUSFS_SUS_PATH=y
           CONFIG_KSU_SUSFS_SUS_MOUNT=y
