@@ -47,50 +47,53 @@ jobs:
           m1 = re.search(r'([ \t]*)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', content)
           assert m1, "alloc_vfsmnt in vfs_kern_mount not found"
           indent1, arg1 = m1.group(1), m1.group(2)
-          rep1 = f"""#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-          {indent1}if (unlikely(susfs_is_current_ksu_domain())) {{
-          {indent1}	mnt = alloc_vfsmnt({arg1}, true, 0);
-          {indent1}	goto bypass_orig_flow;
-          {indent1}}}
-          {indent1}mnt = alloc_vfsmnt({arg1}, false, 0);
-          bypass_orig_flow:
-          #else
-          {indent1}mnt = alloc_vfsmnt({arg1});
-          #endif"""
+          rep1 = (
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+              f"{indent1}if (unlikely(susfs_is_current_ksu_domain())) {{\n"
+              f"{indent1}\tmnt = alloc_vfsmnt({arg1}, true, 0);\n"
+              f"{indent1}\tgoto bypass_orig_flow;\n"
+              f"{indent1}}}\n"
+              f"{indent1}mnt = alloc_vfsmnt({arg1}, false, 0);\n"
+              "bypass_orig_flow:\n"
+              "#else\n"
+              f"{indent1}mnt = alloc_vfsmnt({arg1});\n"
+              "#endif"
+          )
           content = content[:m1.start()] + rep1 + content[m1.end():]
 
           offset = m1.start() + len(rep1)
           m2 = re.search(r'([ \t]*)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', content[offset:])
           assert m2, "alloc_vfsmnt in clone_mnt not found"
           indent2, arg2 = m2.group(1), m2.group(2)
-          rep2 = f"""#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-          {indent2}bool is_current_ksu_domain = susfs_is_current_ksu_domain();
-          {indent2}bool is_current_zygote_domain = susfs_is_current_zygote_domain();
-
-          {indent2}if (unlikely(is_current_ksu_domain)) {{
-          {indent2}	if (!(flag & CL_COPY_MNT_NS)) {{
-          {indent2}		mnt = alloc_vfsmnt({arg2}, true, 0);
-          {indent2}		goto bypass_orig_flow;
-          {indent2}	}}
-          {indent2}	mnt = alloc_vfsmnt({arg2}, true, old->mnt_id);
-          {indent2}	if (mnt) {{
-          {indent2}		mnt->mnt.susfs_mnt_id_backup = DEFAULT_SUS_MNT_ID_FOR_KSU_PROC_UNSHARE;
-          {indent2}	}}
-          {indent2}	goto bypass_orig_flow;
-          {indent2}}}
-          {indent2}if (likely(is_current_zygote_domain) && (old->mnt_id >= DEFAULT_SUS_MNT_ID)) {{
-          {indent2}	mnt = alloc_vfsmnt({arg2}, true, 0);
-          {indent2}	goto bypass_orig_flow;
-          {indent2}}}
-          {indent2}if ((flag & CL_COPY_MNT_NS) && (old->mnt_id >= DEFAULT_SUS_MNT_ID)) {{
-          {indent2}	mnt = alloc_vfsmnt({arg2}, true, 0);
-          {indent2}	goto bypass_orig_flow;
-          {indent2}}}
-          {indent2}mnt = alloc_vfsmnt({arg2}, false, 0);
-          bypass_orig_flow:
-          #else
-          {indent2}mnt = alloc_vfsmnt({arg2});
-          #endif"""
+          rep2 = (
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+              f"{indent2}bool is_current_ksu_domain = susfs_is_current_ksu_domain();\n"
+              f"{indent2}bool is_current_zygote_domain = susfs_is_current_zygote_domain();\n\n"
+              f"{indent2}if (unlikely(is_current_ksu_domain)) {{\n"
+              f"{indent2}\tif (!(flag & CL_COPY_MNT_NS)) {{\n"
+              f"{indent2}\t\tmnt = alloc_vfsmnt({arg2}, true, 0);\n"
+              f"{indent2}\t\tgoto bypass_orig_flow;\n"
+              f"{indent2}\t}}\n"
+              f"{indent2}\tmnt = alloc_vfsmnt({arg2}, true, old->mnt_id);\n"
+              f"{indent2}\tif (mnt) {{\n"
+              f"{indent2}\t\tmnt->mnt.susfs_mnt_id_backup = DEFAULT_SUS_MNT_ID_FOR_KSU_PROC_UNSHARE;\n"
+              f"{indent2}\t}}\n"
+              f"{indent2}\tgoto bypass_orig_flow;\n"
+              f"{indent2}}}\n"
+              f"{indent2}if (likely(is_current_zygote_domain) && (old->mnt_id >= DEFAULT_SUS_MNT_ID)) {{\n"
+              f"{indent2}\tmnt = alloc_vfsmnt({arg2}, true, 0);\n"
+              f"{indent2}\tgoto bypass_orig_flow;\n"
+              f"{indent2}}}\n"
+              f"{indent2}if ((flag & CL_COPY_MNT_NS) && (old->mnt_id >= DEFAULT_SUS_MNT_ID)) {{\n"
+              f"{indent2}\tmnt = alloc_vfsmnt({arg2}, true, 0);\n"
+              f"{indent2}\tgoto bypass_orig_flow;\n"
+              f"{indent2}}}\n"
+              f"{indent2}mnt = alloc_vfsmnt({arg2}, false, 0);\n"
+              "bypass_orig_flow:\n"
+              "#else\n"
+              f"{indent2}mnt = alloc_vfsmnt({arg2});\n"
+              "#endif"
+          )
           content = content[:offset + m2.start()] + rep2 + content[offset + m2.end():]
 
           with open("fs/namespace.c", "w") as f:
@@ -106,18 +109,82 @@ jobs:
             exit 1
           fi
 
-      - name: Generate Adapted SUSFS Patch
+          # Применяем патч связки KernelSU-Next (legacy) + SUSFS
+          if [ -f "KernelSU-Next/kernel/patches/10_enable_susfs_for_ksu.patch" ]; then
+            patch -p1 --fuzz=3 -d KernelSU-Next < KernelSU-Next/kernel/patches/10_enable_susfs_for_ksu.patch || true
+          elif [ -f "../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" ]; then
+            patch -p1 --fuzz=3 -d KernelSU-Next < ../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch || true
+          fi
+
+          # Внедряем обязательные ручные хуки KernelSU-Next (legacy) в дерево ядра
+          python3 - << 'EOF'
+          def insert_hook(filepath, search_pattern, hook_code, header_code):
+              with open(filepath, "r") as f:
+                  text = f.read()
+              if "ksu_handle_" in text:
+                  print(f"{filepath} already has ksu hooks")
+                  return
+              inc_pos = text.rfind("#include")
+              if inc_pos != -1:
+                  line_end = text.find("\n", inc_pos)
+                  text = text[:line_end+1] + header_code + "\n" + text[line_end+1:]
+              assert search_pattern in text, f"Pattern not found in {filepath}: {search_pattern}"
+              text = text.replace(search_pattern, hook_code + "\n" + search_pattern, 1)
+              with open(filepath, "w") as f:
+                  f.write(text)
+              print(f"Injected KSU hook into {filepath}")
+
+          insert_hook(
+              "fs/exec.c",
+              "return do_execveat_common(fd, filename, argv, envp, flags);",
+              "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_execveat_hook))\n\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n\telse\n\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n#endif",
+              "#ifdef CONFIG_KSU\nextern bool ksu_execveat_hook __read_mostly;\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\nextern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif"
+          )
+
+          insert_hook(
+              "fs/open.c",
+              "if (mode & ~S_IRWXO)",
+              "#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif"
+          )
+
+          insert_hook(
+              "fs/read_write.c",
+              "if (!(file->f_mode & FMODE_READ))",
+              "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n#endif",
+              "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif"
+          )
+
+          insert_hook(
+              "fs/stat.c",
+              "if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
+              "#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif"
+          )
+
+          insert_hook(
+              "drivers/input/input.c",
+              "if (is_event_supported(type, dev->evbit, EV_MAX)) {",
+              "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_input_hook))\n\t\tksu_handle_input_handle_event(&type, &code, &value);\n#endif",
+              "#ifdef CONFIG_KSU\nextern bool ksu_input_hook __read_mostly;\nextern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n#endif"
+          )
+          EOF
+
+          find . -name "*.rej" -delete
+          find . -name "*.orig" -delete
+
+      - name: Generate Adapted SUSFS + KSU Hooks Patch
         working-directory: kernel
         run: |
           git add fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h || true
-          git diff HEAD > ../susfs-los24-X00TD.patch
-          ls -lh ../susfs-los24-X00TD.patch
+          git diff HEAD > ../susfs-ksu-los24-X00TD.patch
+          ls -lh ../susfs-ksu-los24-X00TD.patch
 
       - name: Upload Adapted Patch Artifact
         uses: actions/upload-artifact@v4
         with:
           name: susfs-los24-X00TD-patch
-          path: susfs-los24-X00TD.patch
+          path: susfs-ksu-los24-X00TD.patch
 
       - name: Collect .rej files on patch failure
         if: failure()
@@ -143,7 +210,6 @@ jobs:
         run: |
           cat << 'EOF' >> arch/arm64/configs/vendor/X00TD.config
           CONFIG_KSU=y
-          CONFIG_KSU_MANUAL_HOOK=y
           CONFIG_KSU_SUSFS=y
           CONFIG_KSU_SUSFS_SUS_PATH=y
           CONFIG_KSU_SUSFS_SUS_MOUNT=y
