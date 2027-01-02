@@ -109,14 +109,12 @@ jobs:
             exit 1
           fi
 
-          # Применяем патч связки KernelSU-Next (legacy) + SUSFS
           if [ -f "KernelSU-Next/kernel/patches/10_enable_susfs_for_ksu.patch" ]; then
             patch -p1 --fuzz=3 -d KernelSU-Next < KernelSU-Next/kernel/patches/10_enable_susfs_for_ksu.patch || true
           elif [ -f "../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" ]; then
             patch -p1 --fuzz=3 -d KernelSU-Next < ../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch || true
           fi
 
-          # Внедряем обязательные ручные хуки KernelSU-Next (legacy) в дерево ядра
           python3 - << 'EOF'
           def insert_hook(filepath, search_pattern, hook_code, header_code):
               with open(filepath, "r") as f:
