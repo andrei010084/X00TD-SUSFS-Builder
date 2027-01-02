@@ -109,7 +109,7 @@ jobs:
             exit 1
           fi
 
-          # Внедряем все ручные хуки KernelSU-Next v3.4.0-legacy (включая kernel/reboot.c)
+          # Внедряем все ручные хуки KernelSU-Next v3.4.0-legacy в дерево ядра
           python3 - << 'EOF'
           def insert_hook(filepath, search_pattern, hook_code, header_code):
               with open(filepath, "r") as f:
@@ -124,7 +124,7 @@ jobs:
                   f.write(text)
               print(f"Injected KSU hook into {filepath}")
 
-          # 1. kernel/reboot.c (ключевой хук, который проверяет Kbuild в v3.4.0-legacy!)
+          # 1. kernel/reboot.c
           insert_hook(
               "kernel/reboot.c",
               "if ((cmd == LINUX_REBOOT_CMD_POWER_OFF) && !pm_power_off)",
@@ -172,14 +172,14 @@ jobs:
               "#ifdef CONFIG_KSU\nextern bool ksu_input_hook __read_mostly;\nextern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n#endif"
           )
 
-          # 7. drivers/tty/pty.c
+          # 7. drivers/tty/pty.c (используем корректный указатель filp в pts_unix98_lookup!)
           with open("drivers/tty/pty.c", "r") as f:
               pty_text = f.read()
           if "pts_unix98_lookup" in pty_text:
               insert_hook(
                   "drivers/tty/pty.c",
                   "mutex_lock(&devpts_mutex);",
-                  "#ifdef CONFIG_KSU\n\tksu_handle_devpts((struct inode *)file->f_path.dentry->d_inode);\n#endif",
+                  "#ifdef CONFIG_KSU\n\tksu_handle_devpts((struct inode *)filp->f_path.dentry->d_inode);\n#endif",
                   "#ifdef CONFIG_KSU\nextern int ksu_handle_devpts(struct inode *inode);\n#endif"
               )
 
