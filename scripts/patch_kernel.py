@@ -4,6 +4,36 @@ import os
 import re
 
 
+def sync_susfs_def_for_419():
+    with open("include/linux/susfs_def.h", "r", encoding="utf-8") as f:
+        sus_def = f.read()
+
+    # Ветка gki-android12-5.10 использует SUSFS v2.4.0, где старые битовые маски v1.5.x заменены или удалены.
+    # Восстанавливаем константы v1.5.x, которые ожидают патчи ядра 4.19 (fs/notify/fdinfo.c и др.)
+    legacy_defines = [
+        ("TASK_STRUCT_NON_ROOT_USER_APP_PROC", "BIT(24)"),
+        ("INODE_STATE_SUS_PATH", "BIT(24)"),
+        ("INODE_STATE_SUS_MOUNT", "BIT(25)"),
+        ("INODE_STATE_SUS_KSTAT", "BIT(26)"),
+        ("INODE_STATE_OPEN_REDIRECT", "BIT(27)"),
+    ]
+
+    additions = []
+    for name, val in legacy_defines:
+        if name not in sus_def:
+            additions.append(f"#define {name} {val}")
+
+    if additions:
+        if "#endif" in sus_def:
+            idx = sus_def.rfind("#endif")
+            sus_def = sus_def[:idx] + "\n" + "\n".join(additions) + "\n" + sus_def[idx:]
+        else:
+            sus_def += "\n" + "\n".join(additions) + "\n"
+        with open("include/linux/susfs_def.h", "w", encoding="utf-8") as f:
+            f.write(sus_def)
+        print("Restored v1.5.x compatibility defines in include/linux/susfs_def.h")
+
+
 def adapt_susfs_for_419():
     with open("fs/susfs.c", "r", encoding="utf-8") as f:
         code = f.read()
@@ -18,6 +48,19 @@ def adapt_susfs_for_419():
             r"({ struct path __p; int __r = kern_path(\1, 0, &__p); if (!__r) { __r = path_umount(&__p, \2); path_put(&__p); } __r; })",
             code,
         )
+
+    # Если в susfs.c из v2.4.0 отсутствует susfs_try_umount (используется в fs/namespace.c от 1.5.5), добавляем обертку
+    if "susfs_try_umount(" not in code:
+        wrapper = (
+            "\n#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT\n"
+            "extern void ksu_try_umount(const char *mnt, bool check_mnt, int flags, uid_t uid);\n"
+            "void susfs_try_umount(uid_t target_uid)\n"
+            "{\n"
+            "\tksu_try_umount(\"\", false, 0, target_uid);\n"
+            "}\n"
+            "#endif\n"
+        )
+        code += wrapper
 
     with open("fs/susfs.c", "w", encoding="utf-8") as f:
         f.write(code)
@@ -209,6 +252,7 @@ def inject_ksu_hooks():
 
 
 def main():
+    sync_susfs_def_for_419()
     adapt_susfs_for_419()
     ensure_ksu_try_umount()
     patch_namespace()
